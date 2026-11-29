@@ -8,6 +8,8 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 jobs:
@@ -46,10 +48,9 @@ jobs:
         with:
           name: TapoDesk-windows
           path: TapoDesk-windows.zip
-      - name: Release (on version tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach to release (on a published release or version tag)
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: TapoDesk ${{ github.ref_name }}
-          body_path: CHANGELOG.md
+          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
           files: TapoDesk-windows.zip
