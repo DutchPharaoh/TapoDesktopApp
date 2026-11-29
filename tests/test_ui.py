@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # The CI sandbox has no sound server and its PipeWire plugin crashes; Windows uses WASAPI.
 os.environ.setdefault("QT_AUDIO_BACKEND", "null")
 
+from PySide6.QtCore import QDate, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tapodesk.asyncrunner import AsyncRunner  # noqa: E402
@@ -104,6 +105,12 @@ def test_sd_playback(env):
     page.tabs.setCurrentIndex(1)
     sd = page.sd
     assert wait(app, lambda: sd.clip_list.count() == 5)
+    rows = [sd.clip_list.item(i).text() for i in range(5)]
+    assert rows[0].startswith("17:45:00") and "Huisdier" in rows[0]  # newest first, labelled
+    assert any(r.startswith("07:12:00") and "Persoon" in r for r in rows)
+    assert any(r.startswith("08:30:00") and "Beweging" in r for r in rows)
+    assert any("Doorlopend" in r for r in rows)
+    assert "persoon" in sd.list_status.text() and "huisdier" in sd.list_status.text()
     assert "in orde" in sd.sd_label.text() and "vrij" in sd.sd_label.text()
     assert len(sd.timeline.segments) == 5
     # click on the timeline inside the 12:00 continuous segment
@@ -122,7 +129,21 @@ def test_cloud_tab(env):
     page: CameraPage = win.page
     page.tabs.setCurrentIndex(2)
     tab = page.cloud
-    assert wait(app, lambda: tab.list.count() == 6)
+    assert wait(app, lambda: bool(tab.events) and tab.list.count() > 0)
+    newest_day = tab.events[0].when.date()
+    expected = [e for e in tab.events if e.when.date() == newest_day]
+    assert tab.list.count() == len(expected)
+    first = tab.list.item(0).data(Qt.ItemDataRole.UserRole)
+    assert first is tab.events[0]  # newest first
+    labels = {e.uuid: tab.list.item(i).text() for i, e in enumerate(
+        tab.list.item(r).data(Qt.ItemDataRole.UserRole) for r in range(tab.list.count()))}
+    assert "Persoon" in labels["ev0"]  # from the clip's own event field
+    from tapodesk.cloud import event_label
+
+    assert event_label(tab.code_of(tab.events[1])) == "Voertuig"  # matched with the camera's detections
+    assert event_label(tab.code_of(tab.events[2])) == "Huisdier"
+    assert event_label(tab.code_of(tab.events[4])) == "Beweging"  # nothing known
+    assert tab.calendar.dateTextFormat(QDate(newest_day.year, newest_day.month, newest_day.day)).fontWeight() > 400
     assert wait(app, lambda: not tab.list.item(0).icon().isNull())
     tab._on_item(tab.list.item(0))
     assert wait(app, lambda: tab.btn_save.isEnabled())

@@ -6,9 +6,9 @@ Onofficiële Windows-desktopapp voor je TP-Link Tapo-camera's. Je logt in met je
 - **live meekijken** in HD of SD, met geluid, momentopnames, volledig scherm (dubbelklik; Esc of F11 om terug te gaan) en automatisch opnieuw verbinden;
 - **privacymodus** zien en aan/uit zetten;
 - **draaien/kantelen en standpunten** gebruiken op camera's die dat kunnen (C200, C210, C500 …);
-- **SD-kaartopnames afspelen** via een kalender (dagen met opnames zijn gemarkeerd), een lijst per dag en een tijdlijn zoals in de app. Klik op de tijdlijn om vanaf dat moment af te spelen, scroll om in te zoomen;
+- **SD-kaartopnames afspelen** via een kalender (dagen met opnames zijn gemarkeerd), een lijst per dag (nieuwste bovenaan, met het soort gebeurtenis: persoon, huisdier, voertuig …) en een tijdlijn zoals in de app. Klik op de tijdlijn om vanaf dat moment af te spelen, scroll om in te zoomen;
 - **SD-opnames opslaan** als `.ts`, of als `.mp4` als `ffmpeg` op je pc staat;
-- **Tapo Care-cloudclips** bekijken (vandaag, gisteren, 7 of 30 dagen) met miniaturen, en als MP4 opslaan.
+- **Tapo Care-cloudclips** bekijken in dezelfde opzet (kalender, nieuwste bovenaan, soort gebeurtenis, tijdlijn) met miniaturen, en als MP4 opslaan.
 
 Alles loopt via de Tapo-cloud, net als de app. Het werkt dus ook als je pc niet op hetzelfde netwerk als de camera's zit, en je hebt geen apart camera-account of RTSP nodig.
 

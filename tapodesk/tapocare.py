@@ -106,6 +106,55 @@ class CareEvent:
         )
 
 
+_CARE_WORDS: dict[str, int] = {
+    "person": 6, "persondetected": 6, "personenhanced": 6, "human": 6, "people": 6, "body": 6,
+    "pet": 9, "petdetected": 9, "dog": 9, "cat": 9, "animal": 33,
+    "vehicle": 8, "vehicledetected": 8, "car": 8,
+    "motion": 2, "motiondetected": 2, "move": 2,
+    "linecrossing": 4, "linecrossingdetection": 4, "tapocameralinecrossingdetection": 4,
+    "areaintrusion": 5, "areaintrusiondetection": 5, "intrusion": 5, "tapocameraareaintrusiondetection": 5,
+    "tampering": 3, "cameratampering": 3, "tapocameracameratampering": 3,
+    "babycry": 7, "package": 15, "deliverpackagedetected": 15, "pickuppackagedetected": 16,
+    "ring": 10, "ringevent": 10, "missringevent": 17, "antitheft": 19,
+}
+_CARE_KEY_HINTS = ("event", "detect", "tag", "alarm", "label", "categor", "msgtype", "type")
+
+
+def care_event_codes(raw: dict[str, Any]) -> set[int]:
+    """Best effort: event codes (see cloud.EVENT_LABELS) named anywhere in a Tapo Care item."""
+    found: set[int] = set()
+
+    def visit(key: str, val: Any, depth: int = 0) -> None:
+        if depth > 3:
+            return
+        k = key.lower()
+        if isinstance(val, dict):
+            for k2, v2 in val.items():
+                visit(str(k2), v2, depth + 1)
+            return
+        if isinstance(val, list):
+            for v2 in val:
+                visit(key, v2, depth + 1)
+            return
+        if not any(h in k for h in _CARE_KEY_HINTS) or "uri" in k or "url" in k:
+            return
+        if isinstance(val, str):
+            norm = "".join(ch for ch in val.lower() if ch.isalnum())
+            if norm in _CARE_WORDS:
+                found.add(_CARE_WORDS[norm])
+            elif norm.isdigit() and ("alarm" in k or "event" in k):
+                found.add(int(norm))
+        elif isinstance(val, int) and not isinstance(val, bool) and ("alarm" in k or "event" in k):
+            if 2 <= val <= 36:
+                found.add(val)
+
+    for key, val in raw.items():
+        if key in ("video", "image"):
+            continue
+        visit(str(key), val)
+    return found
+
+
 @dataclass(slots=True)
 class CarePage:
     total: int
@@ -132,6 +181,7 @@ class TapoCare:
     def __init__(self, cloud: TapoCloud) -> None:
         self.cloud = cloud
         self._path: str | None = None
+        self._logged_sample = False
 
     def _headers(self) -> dict[str, str]:
         s = self.cloud.session
@@ -201,6 +251,14 @@ class TapoCare:
                 data = body.get("result", body) if isinstance(body, dict) else {}
                 items = data.get("index") or data.get("list") or data.get("videos") or []
                 events = [CareEvent.from_api(i) for i in items if isinstance(i, dict)]
+                if items and not self._logged_sample and isinstance(items[0], dict):
+                    self._logged_sample = True
+                    sample = {
+                        k: (v if not isinstance(v, (list, dict)) else f"<{type(v).__name__}>")
+                        for k, v in items[0].items()
+                        if "uri" not in k.lower() and "url" not in k.lower() and "key" not in k.lower()
+                    }
+                    log.info("tapo care item sample: %s", sample)
                 total = int(data.get("total") or len(events))
                 return CarePage(total=total, events=events)
             if isinstance(last, TapoCareUnavailable):

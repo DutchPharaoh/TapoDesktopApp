@@ -16,7 +16,7 @@ DAY = 24 * 3600
 class Segment:
     start: int  # seconds since local midnight
     end: int
-    motion: bool
+    color: str  # e.g. theme.ACCENT for continuous recording
 
 
 class DayTimeline(QWidget):
@@ -95,11 +95,12 @@ class DayTimeline(QWidget):
                 p.drawText(QRectF(lx, 0, 50, 15), Qt.AlignmentFlag.AlignCenter, label)
             t += step
 
-        for s in self.segments:
+        # continuous footage first, events drawn on top of it
+        for s in sorted(self.segments, key=lambda seg: seg.color != theme.ACCENT):
             x1, x2 = self._x(s.start), self._x(s.end)
             if x2 < 0 or x1 > w:
                 continue
-            color = QColor(theme.MOTION if s.motion else theme.ACCENT)
+            color = QColor(s.color)
             p.fillRect(QRectF(x1, bar.top(), max(x2 - x1, 2), bar.height()), color)
 
         if self.cursor_pos is not None:

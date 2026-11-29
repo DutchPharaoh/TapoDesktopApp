@@ -158,6 +158,94 @@ class CameraInfo:
     privacy: bool | None = None  # lens mask on/off, None = unknown
 
 
+# Tapo's playback event codes (the app's PlayBackEventType; ``alarm_type`` is an
+# event's main code and ``events_1`` has one bit per code: bit n = code n+1).
+# Source: the code table documented by tapo-monitoring (docs/events1-bitmask.md),
+# taken from the Tapo Android app and checked against real cameras.
+EVENT_LABELS: dict[int, str] = {
+    1: "Doorlopend", 2: "Beweging", 3: "Sabotage", 4: "Lijnoverschrijding",
+    5: "Gebiedsdetectie", 6: "Persoon", 7: "Huilende baby", 8: "Voertuig", 9: "Huisdier",
+    10: "Aanbellen", 14: "Rookmelder", 15: "Pakket", 16: "Pakket", 17: "Gemiste bel",
+    18: "Beantwoorde bel", 19: "Diefstalalarm", 20: "Gezicht", 21: "Onbekend gezicht",
+    22: "Onbekende persoon", 31: "Panorama", 32: "Rondhangen", 33: "Dier", 36: "CO-alarm",
+}
+# The app's AlarmTypePriority (most important first) for clips with several events.
+EVENT_PRIORITY: list[int] = [19, 10, 18, 17, 14, 36, 15, 16, 5, 4, 6, 8, 9, 33, 3, 7, 32, 2, 31, 20, 21, 22]
+
+
+def event_label(code: int) -> str:
+    return EVENT_LABELS.get(code, f"Gebeurtenis ({code})")
+
+
+@dataclass(slots=True)
+class Detection:
+    start: int
+    end: int
+    alarm_type: int
+    codes: frozenset[int]
+
+    @classmethod
+    def from_api(cls, d: dict[str, Any]) -> Detection | None:
+        def num(v: Any) -> int | None:
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return None
+
+        start = num(d.get("start_time", d.get("startTime")))
+        end = num(d.get("end_time", d.get("endTime"))) or start
+        if start is None:
+            chn = d.get("chn_events")
+            if isinstance(chn, dict):
+                starts = [num(v.get("event_start_time")) for v in chn.values() if isinstance(v, dict)]
+                starts = [s for s in starts if s is not None]
+                start = min(starts) if starts else None
+        if start is None:
+            return None
+        mask = num(d.get("events_1")) or 0
+        chn = d.get("chn_events")
+        if isinstance(chn, dict):
+            for v in chn.values():
+                if isinstance(v, dict):
+                    mask |= num(v.get("events_1")) or 0
+        codes = {bit + 1 for bit in range(64) if mask >> bit & 1}
+        alarm = num(d.get("alarm_type"))
+        if alarm is None:
+            alarm = num(d.get("event_type")) or 2  # the app reads a missing alarm_type as motion
+        codes.add(alarm)
+        return cls(start, max(end or start, start), alarm, frozenset(codes))
+
+
+@dataclass(slots=True)
+class Recording:
+    clip: Clip
+    label: str
+    code: int  # main event code (1 = continuous)
+    codes: frozenset[int] = frozenset()
+
+
+def _rank(code: int) -> int:
+    return EVENT_PRIORITY.index(code) if code in EVENT_PRIORITY else len(EVENT_PRIORITY)
+
+
+def label_recordings(clips: list[Clip], detections: list[Detection]) -> list[Recording]:
+    """Give each event clip the label of the most important detection inside it."""
+    out: list[Recording] = []
+    for c in clips:
+        if c.video_type != 2:
+            out.append(Recording(c, "Doorlopend", 1))
+            continue
+        s, e = int(c.start.timestamp()), int(c.end.timestamp())
+        hits = [d for d in detections if d.start <= e + 2 and d.end >= s - 2]
+        if not hits:
+            out.append(Recording(c, "Beweging", 2))
+            continue
+        main = min((d.alarm_type for d in hits), key=_rank)
+        codes = frozenset().union(*(d.codes for d in hits))
+        out.append(Recording(c, event_label(main), main, codes))
+    return out
+
+
 MFA_APP = 1  # code pushed to the Tapo app on a phone that is logged in
 MFA_EMAIL = 2  # code e-mailed to the account address
 
@@ -265,6 +353,7 @@ class TapoCloud:
         self._user_ids: dict[str, int] = {}
         self._devices: dict[str, Device] = {}
         self._cipc_ok: str | None = None  # relay host that answered last time
+        self._logged_detection = False
         #: Human-readable progress per device for the UI ("Relay aanvragen…").
         self.stage: dict[str, str] = {}
         self.region = region or self._guess_region() or DEFAULT_REGION
@@ -506,6 +595,53 @@ class TapoCloud:
     async def clips_of_day(self, device_id: str, day: str) -> list[Clip]:
         clips = await self._authed(lambda: self.device(device_id).search_day(day))
         return sorted(clips, key=lambda c: c.start)
+
+    async def detections(self, device_id: str, start: int, end: int) -> list[Detection]:
+        """AI/motion detections between two unix times (``searchDetectionList``)."""
+        found: list[Detection] = []
+        index = 0
+        while True:
+            result = await self.call(
+                device_id,
+                "searchDetectionList",
+                {
+                    "playback": {
+                        "search_detection_list": {
+                            "channel": 0,
+                            "start_index": index,
+                            "end_index": index + 999,
+                            "start_time": start,
+                            "end_time": end,
+                        }
+                    }
+                },
+            )
+            items = (result.get("playback") or {}).get("search_detection_list") or []
+            if not self._logged_detection and items:
+                self._logged_detection = True
+                sample = {k: v for k, v in items[0].items() if k not in ("face_id",)}
+                log.info("detection sample: %s", sample)
+            for it in items:
+                d = Detection.from_api(it)
+                if d is not None:
+                    found.append(d)
+            if len(items) < 1000 or index > 20000:
+                return found
+            index += 1000
+
+    async def recordings_of_day(self, device_id: str, day: str) -> list[Recording]:
+        """SD clips of a day, each labelled like the Tapo app (Persoon, Huisdier, …)."""
+        clips = await self.clips_of_day(device_id, day)
+        if not clips:
+            return []
+        start = int(min(c.start for c in clips).timestamp()) - 60
+        end = int(max(c.end for c in clips).timestamp()) + 60
+        try:
+            dets = await self.detections(device_id, start, end)
+        except (OnTapoError, httpx.HTTPError) as exc:
+            log.info("searchDetectionList failed: %s", exc)
+            dets = []
+        return label_recordings(clips, dets)
 
     async def _user_id(self, device_id: str) -> int:
         if device_id not in self._user_ids:

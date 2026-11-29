@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ontapo import Clip, SDCard
 
-from tapodesk.cloud import CameraInfo, TapoCloud, TapoSession, Thing
+from tapodesk.cloud import CameraInfo, Detection, TapoCloud, TapoSession, Thing
 from tapodesk.tapocare import CareEvent, CarePage, MediaRef, TapoCare
 
 HERE = Path(__file__).parent
@@ -59,6 +59,19 @@ class FakeCloud(TapoCloud):
             out.append(Clip(s, s + timedelta(seconds=dur), kind))
         return out
 
+    async def detections(self, device_id: str, start: int, end: int) -> list[Detection]:
+        # 07:12 clip: a person; 17:45 clip: a pet (+ motion bit). 08:30 clip: nothing -> "Beweging".
+        out = []
+        for c in await self.clips_of_day(device_id, datetime.fromtimestamp(start + 120, TZ).strftime("%Y%m%d")):
+            if c.start.hour == 7:
+                out.append(Detection(int(c.start.timestamp()) + 5, int(c.start.timestamp()) + 30, 6, frozenset({2, 6})))
+            if c.start.hour == 17:
+                out.append(Detection(int(c.start.timestamp()) + 1, int(c.start.timestamp()) + 9, 9, frozenset({2, 9})))
+        # cloud clip ev1 (no own tag): a vehicle at that moment
+        when = (datetime.now().replace(microsecond=0) - timedelta(hours=4)).replace(tzinfo=TZ)
+        out.append(Detection(int(when.timestamp()) + 2, int(when.timestamp()) + 8, 8, frozenset({8})))
+        return out
+
     async def _chunks(self):
         for i in range(0, len(TS), 188 * 100):
             yield TS[i : i + 188 * 100]
@@ -83,13 +96,14 @@ class FakeCare(TapoCare):
     async def list_events(self, device_id, start, end, *, page=0, page_size=100) -> CarePage:
         await asyncio.sleep(0.05)
         now = datetime.now().replace(microsecond=0)
+        raws = [{"eventType": "PersonDetected"}, {}, {"detectTypes": ["pet"]}, {"eventType": "Motion"}, {}, {}]
         evs = [
             CareEvent(
                 uuid=f"ev{i}",
                 when=now - timedelta(hours=3 * i + 1),
                 video=MediaRef(f"https://cdn/{i}.mp4", duration=12 + i),
                 image=MediaRef(f"https://cdn/{i}.jpg"),
-                tags=["Persoon"] if i % 2 else ["Beweging"],
+                raw=raws[i],
             )
             for i in range(6)
         ]

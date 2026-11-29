@@ -268,3 +268,41 @@ async def test_privacy_refused_everywhere():
         await set_privacy(_cloud_with(handler), "C1", False)
     assert "oude route" in str(ei.value) and "nieuwe route" in str(ei.value)
     assert "Tapo-app" in friendly_error(ei.value)
+
+
+def test_detection_labels_and_priority():
+    from datetime import timedelta, timezone
+
+    from ontapo import Clip
+
+    from tapodesk.cloud import Detection, label_recordings
+
+    tz = timezone(timedelta(hours=1))
+    t0 = datetime(2026, 11, 29, 10, 0, tzinfo=tz)
+    clips = [
+        Clip(t0, t0 + timedelta(hours=1), 1),
+        Clip(t0 + timedelta(minutes=5), t0 + timedelta(minutes=6), 2),
+        Clip(t0 + timedelta(minutes=20), t0 + timedelta(minutes=21), 2),
+        Clip(t0 + timedelta(minutes=40), t0 + timedelta(minutes=41), 2),
+    ]
+    base = int(t0.timestamp())
+    dets = [
+        Detection.from_api({"start_time": base + 310, "end_time": base + 320, "alarm_type": "2", "events_1": 2}),
+        Detection.from_api({"start_time": base + 312, "end_time": base + 330, "alarm_type": 6, "events_1": 34}),
+        Detection.from_api({"start_time": base + 1205, "end_time": base + 1210, "alarm_type": 9}),
+    ]
+    recs = label_recordings(clips, dets)
+    assert [r.label for r in recs] == ["Doorlopend", "Persoon", "Huisdier", "Beweging"]
+    assert recs[1].codes == {2, 6}
+    # missing alarm_type is read as motion, like the app does
+    assert Detection.from_api({"start_time": 1, "end_time": 2}).alarm_type == 2
+
+
+def test_care_event_codes_from_raw_fields():
+    from tapodesk.tapocare import care_event_codes
+
+    assert care_event_codes({"eventType": "PersonDetected"}) == {6}
+    assert care_event_codes({"detectTypes": ["pet", "motion"]}) == {9, 2}
+    assert care_event_codes({"alarmType": 8}) == {8}
+    assert care_event_codes({"videoType": 1, "uuid": "x"}) == set()  # not an event field
+    assert care_event_codes({"video": [{"uri": "https://x/person.mp4"}]}) == set()

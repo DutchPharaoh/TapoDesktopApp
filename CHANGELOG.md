@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.0 (2026-11-29)
+
+- SD-kaart: nieuwste opnames bovenaan.
+- SD-kaart: elke opname krijgt het juiste label zoals in de Tapo-app (Persoon, Huisdier, Voertuig, Lijnoverschrijding, …) in plaats van altijd "Beweging"; met kleuren in de lijst en op de tijdlijn, en een samenvatting per dag.
+- Cloudvideo's (Tapo Care) in dezelfde opzet als de SD-kaart: kalender met dagen waarop clips zijn, lijst van nieuw naar oud met het juiste label per clip, tijdlijn en speler.
+- Opgeslagen cloudclips krijgen het soort gebeurtenis in de bestandsnaam.
+
 ## v1.0.0 (2026-11-29)
 
 Eerste stabiele versie.

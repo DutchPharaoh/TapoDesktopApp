@@ -139,6 +139,7 @@ class CameraPage(QWidget):
             self.info = info
             self.live.set_info(info)
             self.sd.set_info(info)
+            self.cloud.set_info(info)
             self._fill_details(info)
             if not info.sd_card.present:
                 self.tabs.setTabToolTip(1, "Geen SD-kaart in deze camera")

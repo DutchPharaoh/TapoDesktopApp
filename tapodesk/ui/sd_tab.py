@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import storage
-from ..cloud import CameraInfo, Thing, friendly_error
+from ..cloud import CameraInfo, Recording, Thing, event_label, friendly_error
 from ..context import AppContext
 from . import theme
 from .fmt import sd_summary
@@ -32,9 +32,25 @@ from .player import VideoPlayer, fmt_secs
 from .timeline import DayTimeline, Segment
 
 
-def _clip_label(c: Clip) -> str:
-    kind = "Beweging" if c.video_type == 2 else "Doorlopend"
-    return f"{c.start:%H:%M:%S} – {c.end:%H:%M:%S}   ·   {kind}   ·   {fmt_secs(c.duration_seconds)}"
+def event_color(code: int) -> str:
+    if code == 1:
+        return theme.ACCENT
+    if code in (6, 20, 21, 22):
+        return theme.PERSON
+    if code in (9, 33):
+        return theme.PET
+    if code == 8:
+        return theme.VEHICLE
+    if code in (4, 5, 3, 19):
+        return theme.ZONE
+    if code == 2:
+        return theme.MOTION
+    return theme.OTHER_EVENT
+
+
+def _rec_label(r: Recording) -> str:
+    c = r.clip
+    return f"{c.start:%H:%M:%S} – {c.end:%H:%M:%S}   ·   {r.label}   ·   {fmt_secs(c.duration_seconds)}"
 
 
 class SdTab(QWidget):
@@ -43,7 +59,8 @@ class SdTab(QWidget):
         self.ctx = ctx
         self.thing = thing
         self.tz = timezone.utc
-        self.clips: list[Clip] = []
+        self.clips: list[Clip] = []  # oldest first (timeline order)
+        self.recs: list[Recording] = []
         self._loaded_months: set[tuple[int, int]] = set()
         self._day: QDate | None = None
         self._export_task = None
@@ -80,8 +97,13 @@ class SdTab(QWidget):
         self.timeline = DayTimeline()
         self.timeline.timeClicked.connect(self._on_time)
         legend = QLabel(
-            f"<span style='color:{theme.ACCENT}'>■</span> doorlopend &nbsp;&nbsp;"
-            f"<span style='color:{theme.MOTION}'>■</span> beweging"
+            "&nbsp;&nbsp;".join(
+                f"<span style='color:{col}'>■</span> {name}"
+                for col, name in (
+                    (theme.ACCENT, "doorlopend"), (theme.MOTION, "beweging"), (theme.PERSON, "persoon"),
+                    (theme.PET, "huisdier"), (theme.VEHICLE, "voertuig"), (theme.ZONE, "lijn/gebied"),
+                )
+            )
         )
         legend.setProperty("muted", True)
 
@@ -194,30 +216,41 @@ class SdTab(QWidget):
         self.list_status.setText("Opnames zoeken…")
         key = day.toString("yyyyMMdd")
 
-        def ok(clips: list[Clip]) -> None:
+        def ok(recs: list[Recording]) -> None:
             if self._day != day:
                 return
-            self.clips = clips
-            if not clips:
+            self.recs = sorted(recs, key=lambda r: r.clip.start)
+            self.clips = [r.clip for r in self.recs]
+            if not recs:
                 self.list_status.setText("Geen opnames op deze dag.")
                 return
-            total = sum(c.duration_seconds for c in clips)
-            self.list_status.setText(f"{len(clips)} opnames · {fmt_secs(total)} in totaal")
-            for c in clips:
-                item = QListWidgetItem(_clip_label(c))
-                item.setData(Qt.ItemDataRole.UserRole, c)
-                if c.video_type == 2:
-                    item.setForeground(QColor(theme.MOTION))
+            total = sum(r.clip.duration_seconds for r in recs)
+            events = [r for r in recs if r.code != 1]
+            counts: dict[str, int] = {}
+            for r in events:
+                counts[r.label] = counts.get(r.label, 0) + 1
+            summary = ", ".join(f"{n}× {lbl.lower()}" for lbl, n in sorted(counts.items(), key=lambda kv: -kv[1]))
+            self.list_status.setText(
+                f"{len(recs)} opnames · {fmt_secs(total)} in totaal" + (f"\n{summary}" if summary else "")
+            )
+            for r in reversed(self.recs):  # newest first
+                item = QListWidgetItem(_rec_label(r))
+                item.setData(Qt.ItemDataRole.UserRole, r.clip)
+                if r.code != 1:
+                    item.setForeground(QColor(event_color(r.code)))
+                others = sorted(c for c in r.codes if c not in (r.code, 1))
+                if others:
+                    item.setToolTip("Ook gedetecteerd: " + ", ".join(event_label(c).lower() for c in others))
                 self.clip_list.addItem(item)
-            midnight = clips[0].start.replace(hour=0, minute=0, second=0, microsecond=0)
+            midnight = self.clips[0].start.replace(hour=0, minute=0, second=0, microsecond=0)
             self.timeline.set_segments(
                 [
                     Segment(
-                        int((c.start - midnight).total_seconds()),
-                        int((c.end - midnight).total_seconds()),
-                        c.video_type == 2,
+                        int((r.clip.start - midnight).total_seconds()),
+                        int((r.clip.end - midnight).total_seconds()),
+                        event_color(r.code),
                     )
-                    for c in clips
+                    for r in self.recs
                 ]
             )
 
@@ -225,7 +258,7 @@ class SdTab(QWidget):
             if self._day == day:
                 self.list_status.setText(friendly_error(e))
 
-        self.ctx.run(cloud.clips_of_day(self.thing.device_id, key), ok, err)
+        self.ctx.run(cloud.recordings_of_day(self.thing.device_id, key), ok, err)
 
     # -- playback --------------------------------------------------------------
 
@@ -259,18 +292,28 @@ class SdTab(QWidget):
             return
         midnight = self.clips[0].start.replace(hour=0, minute=0, second=0, microsecond=0)
         t = midnight + timedelta(seconds=secs)
-        for i, c in enumerate(self.clips):
-            if c.start <= t < c.end:
-                self.clip_list.setCurrentRow(i)
-                self._play(t, c.end)
-                return
+        # Prefer an event clip over the continuous footage it overlaps.
+        inside = [c for c in self.clips if c.start <= t < c.end]
+        inside.sort(key=lambda c: c.video_type != 2)
+        if inside:
+            c = inside[0]
+            self._select_clip(c)
+            self._play(t, c.end)
+            return
         # Not inside a clip: jump to the next one.
-        for i, c in enumerate(self.clips):
+        for c in self.clips:
             if c.start > t:
-                self.clip_list.setCurrentRow(i)
+                self._select_clip(c)
                 self._play(c.start, c.end)
                 return
         self.player.status.setText("Geen opname na dit tijdstip")
+
+    def _select_clip(self, clip: Clip) -> None:
+        for row in range(self.clip_list.count()):
+            if self.clip_list.item(row).data(Qt.ItemDataRole.UserRole) is clip:
+                self.clip_list.setCurrentRow(row)
+                self.clip_list.scrollToItem(self.clip_list.item(row))
+                return
 
     def _on_failed(self, text: str) -> None:
         exc = self.ctx.bridge.last_error.get(self.thing.device_id)
